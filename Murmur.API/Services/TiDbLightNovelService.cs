@@ -119,6 +119,8 @@ public sealed class TiDbLightNovelService : ILightNovelService
                     title VARCHAR(500) NOT NULL,
                     content LONGTEXT NOT NULL,
                     character_count INT NOT NULL,
+                    audio_url VARCHAR(1000) NULL,
+                    audio_voice_id VARCHAR(120) NULL,
                     PRIMARY KEY (novel_id, chapter_index),
                     INDEX idx_novel (novel_id)
                 );
@@ -126,6 +128,26 @@ public sealed class TiDbLightNovelService : ILightNovelService
 
             await using var chaptersCmd = new MySqlCommand(createChaptersSql, conn);
             await chaptersCmd.ExecuteNonQueryAsync(cancellationToken);
+
+            // Migrate existing murmur_novel_chapters table if audio_url / audio_voice_id are missing
+            foreach (var (colName, colDef) in new[] { ("audio_url", "VARCHAR(1000) NULL"), ("audio_voice_id", "VARCHAR(120) NULL") })
+            {
+                const string checkChColSql = """
+                    SELECT COUNT(1)
+                    FROM information_schema.COLUMNS
+                    WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'murmur_novel_chapters' AND COLUMN_NAME = @col;
+                    """;
+                await using var checkChColCmd = new MySqlCommand(checkChColSql, conn);
+                checkChColCmd.Parameters.AddWithValue("@db", _targetDatabase);
+                checkChColCmd.Parameters.AddWithValue("@col", colName);
+                var exists = Convert.ToInt64(await checkChColCmd.ExecuteScalarAsync(cancellationToken)) > 0;
+                if (!exists)
+                {
+                    await using var addChColCmd = new MySqlCommand(
+                        $"ALTER TABLE murmur_novel_chapters ADD COLUMN {colName} {colDef};", conn);
+                    await addChColCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+            }
 
             _initialized = true;
         }
@@ -279,7 +301,7 @@ public sealed class TiDbLightNovelService : ILightNovelService
         await using var conn = await OpenConnectionAsync(cancellationToken);
 
         const string sql = """
-            SELECT chapter_index, title, character_count
+            SELECT chapter_index, title, character_count, audio_url, audio_voice_id
             FROM murmur_novel_chapters
             WHERE novel_id = @nid
             ORDER BY chapter_index ASC;
@@ -289,12 +311,16 @@ public sealed class TiDbLightNovelService : ILightNovelService
         cmd.Parameters.AddWithValue("@nid", novelId);
         var results = new List<NovelChapterSummary>();
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        var audioUrlOrd = reader.GetOrdinal("audio_url");
+        var audioVoiceOrd = reader.GetOrdinal("audio_voice_id");
         while (await reader.ReadAsync(cancellationToken))
         {
             results.Add(new NovelChapterSummary(
                 ChapterIndex: reader.GetInt32("chapter_index"),
                 Title: reader.GetString("title"),
-                CharacterCount: reader.GetInt32("character_count")
+                CharacterCount: reader.GetInt32("character_count"),
+                AudioUrl: reader.IsDBNull(audioUrlOrd) ? null : reader.GetString(audioUrlOrd),
+                AudioVoiceId: reader.IsDBNull(audioVoiceOrd) ? null : reader.GetString(audioVoiceOrd)
             ));
         }
         return results;
@@ -308,7 +334,7 @@ public sealed class TiDbLightNovelService : ILightNovelService
         await using var conn = await OpenConnectionAsync(cancellationToken);
 
         const string sql = """
-            SELECT c.novel_id, c.chapter_index, c.title, c.content, c.character_count, n.total_chapters
+            SELECT c.novel_id, c.chapter_index, c.title, c.content, c.character_count, n.total_chapters, c.audio_url, c.audio_voice_id
             FROM murmur_novel_chapters c
             JOIN murmur_novels n ON n.id = c.novel_id
             WHERE c.novel_id = @nid AND c.chapter_index = @ci
@@ -322,14 +348,42 @@ public sealed class TiDbLightNovelService : ILightNovelService
 
         if (!await reader.ReadAsync(cancellationToken)) return null;
 
+        var audioUrlOrd = reader.GetOrdinal("audio_url");
+        var audioVoiceOrd = reader.GetOrdinal("audio_voice_id");
+
         return new NovelChapterDetail(
             NovelId: reader.GetString("novel_id"),
             ChapterIndex: reader.GetInt32("chapter_index"),
             Title: reader.GetString("title"),
             Content: reader.GetString("content"),
             CharacterCount: reader.GetInt32("character_count"),
-            TotalChapters: reader.GetInt32("total_chapters")
+            TotalChapters: reader.GetInt32("total_chapters"),
+            AudioUrl: reader.IsDBNull(audioUrlOrd) ? null : reader.GetString(audioUrlOrd),
+            AudioVoiceId: reader.IsDBNull(audioVoiceOrd) ? null : reader.GetString(audioVoiceOrd)
         );
+    }
+
+    public async Task<bool> SaveChapterAudioAsync(
+        string novelId,
+        int chapterIndex,
+        string audioUrl,
+        string voiceId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var conn = await OpenConnectionAsync(cancellationToken);
+
+        const string sql = """
+            UPDATE murmur_novel_chapters
+            SET audio_url = @url, audio_voice_id = @voice
+            WHERE novel_id = @nid AND chapter_index = @ci;
+            """;
+
+        await using var cmd = new MySqlCommand(sql, conn);
+        cmd.Parameters.AddWithValue("@url", audioUrl);
+        cmd.Parameters.AddWithValue("@voice", voiceId);
+        cmd.Parameters.AddWithValue("@nid", novelId);
+        cmd.Parameters.AddWithValue("@ci", chapterIndex);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     public async Task<bool> UpdateReadingProgressAsync(

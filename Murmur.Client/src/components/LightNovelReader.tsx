@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiService } from '../services/apiService';
-import type { NovelChapterDetail, NovelChapterSummary, NovelSummary } from '../types/murmur';
+import type { BatchAudioJobStatus, NovelChapterDetail, NovelChapterSummary, NovelSummary } from '../types/murmur';
 import {
   BookIcon,
   ChapterIcon,
+  DownloadIcon,
   HeadphonesIcon,
   RefreshIcon,
+  StopIcon,
   TrashIcon,
 } from './Icons';
 
@@ -36,7 +38,15 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
   const [uploadBytePercent, setUploadBytePercent] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Batch chapter audio generation state
+  const [selectedChapterIndices, setSelectedChapterIndices] = useState<Set<number>>(new Set());
+  const [rangeStart, setRangeStart] = useState<string>('1');
+  const [rangeEnd, setRangeEnd] = useState<string>('10');
+  const [activeAudioJob, setActiveAudioJob] = useState<BatchAudioJobStatus | null>(null);
+  const [isStartingBatch, setIsStartingBatch] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
 
   const loadNovels = useCallback(async () => {
     setIsLoadingNovels(true);
@@ -55,16 +65,81 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
     void loadNovels();
   }, [loadNovels]);
 
+  // Cleanup polling timer on unmount
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshChaptersList = useCallback(async (novelId: string) => {
+    try {
+      const chs = await apiService.listNovelChapters(novelId);
+      setChapters(chs);
+    } catch {
+      // Background refresh failure can be silently ignored
+    }
+  }, []);
+
+  // Poll active audio job if running
+  useEffect(() => {
+    if (!activeAudioJob || activeAudioJob.status !== 'processing') {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      return;
+    }
+
+    const pollJob = async () => {
+      try {
+        const latest = await apiService.getBatchAudioJobStatus(activeAudioJob.jobId);
+        setActiveAudioJob(latest);
+
+        if (latest.status === 'completed' || latest.status === 'failed' || latest.status === 'cancelled') {
+          if (pollTimerRef.current) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          if (selectedNovel) {
+            void refreshChaptersList(selectedNovel.id);
+            // Also refresh currently open chapter if it was updated
+            if (selectedChapter) {
+              void apiService.getNovelChapter(selectedNovel.id, selectedChapter.chapterIndex).then((up) => {
+                setSelectedChapter(up);
+              });
+            }
+          }
+        }
+      } catch {
+        // Continue polling next interval
+      }
+    };
+
+    pollTimerRef.current = window.setInterval(() => {
+      void pollJob();
+    }, 1500);
+
+    return () => {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [activeAudioJob, selectedNovel, selectedChapter, refreshChaptersList]);
+
   const handleSelectNovel = async (novel: NovelSummary) => {
     setSelectedNovel(novel);
     setSelectedChapter(null);
     setChapterSearchQuery('');
+    setSelectedChapterIndices(new Set());
     setIsLoadingChapters(true);
     setError(null);
     try {
       const chs = await apiService.listNovelChapters(novel.id);
       setChapters(chs);
-      // Auto-load last-read chapter or Chapter 1
       const targetIndex = novel.lastReadChapter > 0 ? novel.lastReadChapter : 1;
       const chDetail = await apiService.getNovelChapter(novel.id, targetIndex);
       setSelectedChapter(chDetail);
@@ -82,7 +157,6 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
     try {
       const chDetail = await apiService.getNovelChapter(selectedNovel.id, chapterIndex);
       setSelectedChapter(chDetail);
-      // Update progress in background
       void apiService.updateNovelProgress(selectedNovel.id, chapterIndex);
       setSelectedNovel((prev) => (prev ? { ...prev, lastReadChapter: chapterIndex } : null));
     } catch (err) {
@@ -112,7 +186,7 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
         file,
         (status) => {
           setUploadProgress(status);
-          setUploadBytePercent(null); // Upload phase done, now processing
+          setUploadBytePercent(null);
           if (status.stage === 'dissecting') {
             setUploadMessage(`Dissecting EPUB and parsing chapter index... (${status.progressPercent}%)`);
           } else if (status.stage === 'saving') {
@@ -168,6 +242,68 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
     }
   };
 
+  // Chapter Selection handlers
+  const toggleChapterSelection = (chapterIndex: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedChapterIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(chapterIndex)) {
+        next.delete(chapterIndex);
+      } else {
+        next.add(chapterIndex);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectRange = () => {
+    const s = parseInt(rangeStart, 10);
+    const e = parseInt(rangeEnd, 10);
+    if (isNaN(s) || isNaN(e) || s < 1 || e < s) return;
+
+    setSelectedChapterIndices((prev) => {
+      const next = new Set(prev);
+      for (let i = s; i <= e; i++) {
+        next.add(i);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllFiltered = () => {
+    setSelectedChapterIndices(new Set(filteredChapters.map((c) => c.chapterIndex)));
+  };
+
+  const handleClearSelection = () => {
+    setSelectedChapterIndices(new Set());
+  };
+
+  // Start background batch generation
+  const handleStartBatchAudio = async () => {
+    if (!selectedNovel || selectedChapterIndices.size === 0) return;
+    setIsStartingBatch(true);
+    setError(null);
+    try {
+      const indices = Array.from(selectedChapterIndices).sort((a, b) => a - b);
+      const job = await apiService.startBatchChapterAudio(selectedNovel.id, indices);
+      setActiveAudioJob(job);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start batch audio generation.');
+    } finally {
+      setIsStartingBatch(false);
+    }
+  };
+
+  const handleCancelBatchAudio = async () => {
+    if (!activeAudioJob) return;
+    try {
+      await apiService.cancelBatchAudioJob(activeAudioJob.jobId);
+      setActiveAudioJob((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to cancel audio generation.');
+    }
+  };
+
   const filteredNovels = useMemo(() => {
     if (!searchQuery.trim()) return novels;
     const q = searchQuery.toLowerCase();
@@ -195,7 +331,7 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
           <div>
             <h2>Light Novels & EPUB Chapter Reader</h2>
             <p className="text-muted" style={{ margin: 0, fontSize: '0.8rem' }}>
-              Upload massive EPUBs (e.g. 2,000+ chapters). Each chapter is isolated so you never hit the character limit.
+              Upload massive EPUBs (e.g. 2,000+ chapters). Background audio generation, streaming & named MP3 downloads.
             </p>
           </div>
         </div>
@@ -273,10 +409,62 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
           )}
         </div>
       )}
+
+      {/* Batch Audio Generation Live Progress Banner */}
+      {activeAudioJob && activeAudioJob.status === 'processing' && (
+        <div className="generation-progress-box" style={{ margin: '10px 0 16px 0', border: '1px solid #10b981' }}>
+          <div className="generation-progress-header">
+            <span className="generation-status-title" style={{ color: '#34d399' }}>
+              <span className="spinner-dot" style={{ background: '#10b981' }} />
+              Generating Chapter {activeAudioJob.currentChapterIndex || '...'}:{' '}
+              {activeAudioJob.currentChapterTitle || 'Processing...'}
+            </span>
+            <span className="generation-eta-badge" style={{ background: '#10b981' }}>
+              {activeAudioJob.completedChapters} / {activeAudioJob.totalChapters} ({activeAudioJob.progressPercent}%)
+            </span>
+          </div>
+
+          <div className="generation-track" style={{ height: '8px' }}>
+            <div
+              className="generation-fill"
+              style={{
+                width: `${Math.max(4, activeAudioJob.progressPercent)}%`,
+                background: 'linear-gradient(90deg, #10b981, #6366f1)',
+              }}
+            />
+          </div>
+
+          <div className="generation-details-row" style={{ marginTop: '8px' }}>
+            <span className="generation-detail">
+              {activeAudioJob.completedChapters} generated &bull; {activeAudioJob.failedCount} failed
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => void handleCancelBatchAudio()}
+              style={{ color: '#f87171', padding: '2px 8px', fontSize: '0.75rem' }}
+            >
+              <StopIcon size={12} /> Cancel Job
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeAudioJob && activeAudioJob.status === 'completed' && (
+        <div className="banner success-banner" style={{ margin: '10px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>
+            Batch audio generation complete! {activeAudioJob.completedChapters} chapter audio files saved to Cloudinary.
+          </span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setActiveAudioJob(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {error && <div className="error-banner">{error}</div>}
 
       {!selectedNovel ? (
-        // Grid view of all novels
+        // Shelf view of all novels
         <div className="novel-grid-section">
           <div className="novel-search-bar">
             <input
@@ -371,8 +559,81 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
           </div>
 
           <div className="novel-view-body">
-            {/* Left Column: Chapter List */}
+            {/* Left Column: Chapter List & Multi-Select Toolbar */}
             <div className="novel-chapter-sidebar">
+              {/* Batch Action Toolbar */}
+              <div className="novel-batch-toolbar">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontWeight: 600 }}>Batch Audio Generator</span>
+                  <span className="text-muted">
+                    {selectedChapterIndices.size} selected
+                  </span>
+                </div>
+
+                <div className="novel-batch-range-row">
+                  <span className="text-muted" style={{ fontSize: '0.75rem' }}>Ch:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={selectedNovel.totalChapters}
+                    className="novel-batch-range-input"
+                    value={rangeStart}
+                    onChange={(e) => setRangeStart(e.target.value)}
+                    placeholder="From"
+                  />
+                  <span className="text-muted" style={{ fontSize: '0.75rem' }}>to</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={selectedNovel.totalChapters}
+                    className="novel-batch-range-input"
+                    value={rangeEnd}
+                    onChange={(e) => setRangeEnd(e.target.value)}
+                    placeholder="To"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '2px 8px', fontSize: '0.75rem' }}
+                    onClick={handleSelectRange}
+                  >
+                    Select
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '2px 6px', fontSize: '0.72rem' }}
+                    onClick={handleSelectAllFiltered}
+                  >
+                    All ({filteredChapters.length})
+                  </button>
+                  {selectedChapterIndices.size > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 6px', fontSize: '0.72rem' }}
+                      onClick={handleClearSelection}
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ flex: 1, padding: '3px 8px', fontSize: '0.75rem' }}
+                    disabled={selectedChapterIndices.size === 0 || isStartingBatch || activeAudioJob?.status === 'processing'}
+                    onClick={() => void handleStartBatchAudio()}
+                    title="Generate audio in background for all selected chapters and store on Cloudinary"
+                  >
+                    <HeadphonesIcon size={12} />
+                    {isStartingBatch ? 'Starting...' : `Generate (${selectedChapterIndices.size})`}
+                  </button>
+                </div>
+              </div>
+
               <div className="novel-chapter-search">
                 <input
                   type="text"
@@ -390,9 +651,11 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
                 <div className="novel-chapter-scroll">
                   {filteredChapters.map((ch) => {
                     const isSelected = selectedChapter?.chapterIndex === ch.chapterIndex;
+                    const isChecked = selectedChapterIndices.has(ch.chapterIndex);
                     const isReadingThis =
                       activeReadingNovelId === selectedNovel.id &&
                       activeReadingChapterIndex === ch.chapterIndex;
+                    const hasAudio = !!ch.audioUrl;
 
                     return (
                       <div
@@ -400,10 +663,31 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
                         className={`novel-chapter-item ${isSelected ? 'active' : ''} ${isReadingThis ? 'reading' : ''}`}
                         onClick={() => void handleSelectChapter(ch.chapterIndex)}
                       >
+                        <input
+                          type="checkbox"
+                          className="novel-chapter-checkbox"
+                          checked={isChecked}
+                          onChange={() => {}}
+                          onClick={(e) => toggleChapterSelection(ch.chapterIndex, e)}
+                          title="Select for batch audio generation"
+                        />
                         <span className="novel-chapter-num">#{ch.chapterIndex}</span>
                         <span className="novel-chapter-title" title={ch.title}>
                           {ch.title}
                         </span>
+
+                        {hasAudio && (
+                          <a
+                            href={apiService.getChapterDownloadUrl(selectedNovel.id, ch.chapterIndex)}
+                            download
+                            className="novel-audio-pill"
+                            onClick={(e) => e.stopPropagation()}
+                            title="Download pre-generated chapter MP3"
+                          >
+                            <DownloadIcon size={11} /> MP3
+                          </a>
+                        )}
+
                         {isReadingThis && (
                           <span className="reading-indicator" title="Currently reading aloud">
                             <HeadphonesIcon size={12} />
@@ -419,7 +703,7 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
               )}
             </div>
 
-            {/* Right Column: Chapter Text & Read Action */}
+            {/* Right Column: Chapter Text, Stream Audio Player & Actions */}
             <div className="novel-reader-pane">
               {isLoadingContent ? (
                 <p className="text-muted" style={{ padding: '24px', textAlign: 'center' }}>
@@ -475,13 +759,39 @@ export const LightNovelReader: React.FC<LightNovelReaderProps> = ({
                     </div>
                   </div>
 
+                  {/* Pre-Generated Audio Streaming & Download Player */}
+                  {selectedChapter.audioUrl && (
+                    <div className="novel-audio-player-banner">
+                      <div className="novel-audio-player-top">
+                        <div className="novel-audio-player-title">
+                          <HeadphonesIcon size={16} />
+                          Pre-Generated Audio (Cloudinary Stream)
+                        </div>
+                        <a
+                          href={apiService.getChapterDownloadUrl(selectedNovel.id, selectedChapter.chapterIndex)}
+                          download
+                          className="btn btn-secondary btn-sm"
+                          style={{ textDecoration: 'none' }}
+                        >
+                          <DownloadIcon size={13} />
+                          Download MP3 (Chapter {selectedChapter.chapterIndex} - {selectedChapter.title.slice(0, 20)}...)
+                        </a>
+                      </div>
+                      <audio
+                        controls
+                        src={selectedChapter.audioUrl}
+                        className="novel-audio-player-audio"
+                      />
+                    </div>
+                  )}
+
                   <div className="novel-chapter-text-box">
                     <pre className="novel-text-content">{selectedChapter.content}</pre>
                   </div>
                 </>
               ) : (
                 <p className="text-muted" style={{ padding: '24px', textAlign: 'center' }}>
-                  Select a chapter on the left to read.
+                  Select a chapter on the left to read or generate audio.
                 </p>
               )}
             </div>

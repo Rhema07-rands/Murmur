@@ -14,7 +14,9 @@ public sealed record NovelSummary(
 public sealed record NovelChapterSummary(
     int ChapterIndex,
     string Title,
-    int CharacterCount
+    int CharacterCount,
+    string? AudioUrl = null,
+    string? AudioVoiceId = null
 );
 
 public sealed record NovelChapterDetail(
@@ -23,7 +25,9 @@ public sealed record NovelChapterDetail(
     string Title,
     string Content,
     int CharacterCount,
-    int TotalChapters
+    int TotalChapters,
+    string? AudioUrl = null,
+    string? AudioVoiceId = null
 );
 
 public sealed record NovelUploadResponse(
@@ -48,5 +52,23 @@ public sealed record NovelImportJobStatus(
     int TotalChapters,
     string? NovelId,
     string? Title,
+    string? Error
+);
+
+public sealed record GenerateBatchChaptersRequest(
+    List<int> ChapterIndices,
+    string? VoiceId = null
+);
+
+public sealed record BatchAudioJobStatus(
+    string JobId,
+    string NovelId,
+    string Status, // "processing", "completed", "failed", "cancelled"
+    int ProgressPercent,
+    int CompletedChapters,
+    int TotalChapters,
+    int? CurrentChapterIndex,
+    string? CurrentChapterTitle,
+    int FailedCount,
     string? Error
 );

@@ -4,10 +4,8 @@ using Murmur.API.Services;
 var builder = WebApplication.CreateBuilder(args);
 
 var portEnv = Environment.GetEnvironmentVariable("PORT");
-if (!string.IsNullOrWhiteSpace(portEnv) && int.TryParse(portEnv, out var port))
-{
-    builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
-}
+var port = !string.IsNullOrWhiteSpace(portEnv) && int.TryParse(portEnv, out var p) ? p : 8080;
+builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -37,6 +35,10 @@ builder.Services.AddSingleton<IDocumentExtractionService, DocumentExtractionServ
 builder.Services.AddSingleton<IAuthService, TiDbAuthService>();
 builder.Services.AddSingleton<IDocumentLibraryService, TiDbDocumentLibraryService>();
 builder.Services.AddSingleton<ILightNovelService, TiDbLightNovelService>();
+builder.Services.AddHttpClient<ICloudinaryService, CloudinaryService>(client =>
+{
+    client.Timeout = TimeSpan.FromMinutes(10);
+});
 builder.Services.AddHttpClient<ISpeechService, ChatterboxSpeechService>(client =>
 {
     client.BaseAddress = new Uri(workerBaseUrl);

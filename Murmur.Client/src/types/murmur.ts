@@ -111,6 +111,8 @@ export interface NovelChapterSummary {
   chapterIndex: number;
   title: string;
   characterCount: number;
+  audioUrl?: string | null;
+  audioVoiceId?: string | null;
 }
 
 export interface NovelChapterDetail {
@@ -120,6 +122,8 @@ export interface NovelChapterDetail {
   content: string;
   characterCount: number;
   totalChapters: number;
+  audioUrl?: string | null;
+  audioVoiceId?: string | null;
 }
 
 export interface NovelUploadResponse {
@@ -141,6 +145,19 @@ export interface NovelImportJobStatus {
   novelId?: string;
   title?: string;
   error?: string;
+}
+
+export interface BatchAudioJobStatus {
+  jobId: string;
+  novelId: string;
+  status: 'processing' | 'completed' | 'failed' | 'cancelled';
+  progressPercent: number;
+  completedChapters: number;
+  totalChapters: number;
+  currentChapterIndex?: number | null;
+  currentChapterTitle?: string | null;
+  failedCount: number;
+  error?: string | null;
 }
 
 export interface AuthResponse {

@@ -1,5 +1,6 @@
 import type {
   AuthResponse,
+  BatchAudioJobStatus,
   DocumentUploadResponse,
   NovelChapterDetail,
   NovelChapterSummary,
@@ -436,6 +437,43 @@ export const apiService = {
     if (!response.ok && response.status !== 204) {
       throw new Error(await parseError(response));
     }
+  },
+
+  async startBatchChapterAudio(
+    novelId: string,
+    chapterIndices: number[],
+    voiceId?: string
+  ): Promise<BatchAudioJobStatus> {
+    const response = await fetch(`${API_BASE}/api/novels/${encodeURIComponent(novelId)}/chapters/generate-batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify({ chapterIndices, voiceId }),
+    });
+    if (!response.ok) {
+      throw new Error(await parseError(response));
+    }
+    return response.json() as Promise<BatchAudioJobStatus>;
+  },
+
+  async getBatchAudioJobStatus(jobId: string): Promise<BatchAudioJobStatus> {
+    const response = await fetch(`${API_BASE}/api/novels/audio-jobs/${encodeURIComponent(jobId)}`, {
+      headers: { ...getAuthHeader() },
+    });
+    if (!response.ok) {
+      throw new Error(await parseError(response));
+    }
+    return response.json() as Promise<BatchAudioJobStatus>;
+  },
+
+  async cancelBatchAudioJob(jobId: string): Promise<void> {
+    await fetch(`${API_BASE}/api/novels/audio-jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: 'POST',
+      headers: { ...getAuthHeader() },
+    });
+  },
+
+  getChapterDownloadUrl(novelId: string, chapterIndex: number): string {
+    return `${API_BASE}/api/novels/${encodeURIComponent(novelId)}/chapters/${chapterIndex}/download`;
   },
 
   // ---- Auth APIs ----
