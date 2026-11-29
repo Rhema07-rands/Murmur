@@ -961,6 +961,53 @@ body {
   color: var(--text);
 }
 
+/* Document Manager & Combined Reader */
+.doc-manager-card {
+  margin-top: 16px;
+}
+
+.doc-manager-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.doc-save-inline-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-top: 4px;
+}
+
+.doc-save-inline-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #a5b4fc;
+}
+
+.doc-manager-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 18px 0 14px 0;
+}
+
+.doc-manager-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
 /* Novel Batch Audio & Streaming Player */
 .novel-batch-toolbar {
   display: flex;

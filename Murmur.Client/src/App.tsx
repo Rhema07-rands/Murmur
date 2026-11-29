@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AudioPlayer } from './components/AudioPlayer';
 import { AuthModal } from './components/AuthModal';
-import { DocumentUploader } from './components/DocumentUploader';
+import { DocumentManager } from './components/DocumentManager';
 import { Header } from './components/Header';
 import { LightNovelReader } from './components/LightNovelReader';
-import { SavedLibrary } from './components/SavedLibrary';
 import { SpeechControls } from './components/SpeechControls';
 import { TextEditor } from './components/TextEditor';
 import { VoiceSelector } from './components/VoiceSelector';
@@ -648,20 +647,12 @@ export function App() {
             aiAvailable={workerHealth?.available ?? true}
           />
 
-          <DocumentUploader
-            onLoadText={(loaded) => {
-              setText(loaded);
-              setCursorPos(0);
-              setError(null);
-            }}
-          />
-
-          <SavedLibrary
+          <DocumentManager
             currentText={text}
             suggestedTitle={docTitle}
-            onLoadDocument={(loadedContent, loadedTitle) => {
-              setText(loadedContent);
-              setDocTitle(loadedTitle);
+            onLoadText={(loaded, title) => {
+              setText(loaded);
+              if (title) setDocTitle(title);
               setCursorPos(0);
               setError(null);
             }}
